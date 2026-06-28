@@ -1,0 +1,1117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Neon Striker</title>
+  <style>
+/* ── Neon Striker — style.css ── */
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #06060f;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* ── Game-over / title overlay ── */
+#overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 6, 15, 0.88);
+  font-family: 'Courier New', Consolas, monospace;
+  color: #e8e8f0;
+  gap: 12px;
+  z-index: 10;
+}
+
+#overlay.hidden { display: none; }
+
+#overlay h1 {
+  font-size: clamp(28px, 5vw, 52px);
+  letter-spacing: 0.12em;
+  color: #00e5ff;
+  text-shadow: 0 0 28px rgba(0, 229, 255, 0.65);
+}
+
+#overlay .sub {
+  font-size: 13px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #5a5a8a;
+  margin-bottom: 8px;
+}
+
+#overlay .score-display {
+  font-size: 22px;
+  letter-spacing: 0.1em;
+  color: #ffd700;
+  text-shadow: 0 0 12px rgba(255, 215, 0, 0.5);
+}
+
+#overlay button {
+  margin-top: 20px;
+  padding: 10px 32px;
+  background: rgba(0, 229, 255, 0.1);
+  border: 1px solid #00e5ff;
+  border-radius: 4px;
+  color: #00e5ff;
+  font-family: 'Courier New', Consolas, monospace;
+  font-size: 13px;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+  transition: background 0.15s, box-shadow 0.15s;
+}
+
+#overlay button:hover {
+  background: rgba(0, 229, 255, 0.22);
+  box-shadow: 0 0 18px rgba(0, 229, 255, 0.3);
+}
+
+/* ── Controls hint (bottom-right of screen) ── */
+#controls-hint {
+  position: fixed;
+  bottom: 16px;
+  right: 16px;
+  font-family: 'Courier New', Consolas, monospace;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: #2a2a55;
+  text-transform: uppercase;
+  line-height: 1.8;
+  z-index: 5;
+  pointer-events: none;
+}
+  </style>
+</head>
+<body>
+
+  <canvas id="gameCanvas"></canvas>
+
+  <div id="overlay">
+    <h1>NEON STRIKER</h1>
+    <div class="sub">Arrows / WASD to move  •  Auto-fire on</div>
+    <div class="score-display" style="display:none"></div>
+    <button>START</button>
+  </div>
+
+  <div id="controls-hint">
+    ↑ ↓ ← →  /  W A S D — move
+  </div>
+
+  <script>
+// ── bullet.js — shared by player and all enemies ────────────────────────────
+//
+//  new Bullet(x, y, vx, vy, color, radius)
+//  Both player bullets and enemy bullets use this same class.
+//  The caller differentiates them by which state array they push into:
+//    • state.bullets  → player projectiles
+//    • state.eBullets → enemy projectiles
+
+
+class Bullet {
+  constructor(x, y, vx, vy, color = '#ffffff', radius = 4) {
+    this.x      = x;
+    this.y      = y;
+    this.vx     = vx;
+    this.vy     = vy;
+    this.color  = color;
+    this.radius = radius;
+    this.dead   = false;
+  }
+
+  update() {
+    this.x += this.vx;
+    this.y += this.vy;
+  }
+
+  draw(ctx) {
+    ctx.save();
+    ctx.shadowBlur  = 10;
+    ctx.shadowColor = this.color;
+    ctx.fillStyle   = this.color;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+    ctx.fill();
+    // Bright white centre dot for extra crispness
+    ctx.shadowBlur  = 4;
+    ctx.fillStyle   = 'rgba(255,255,255,0.7)';
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius * 0.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// Remove bullets that have left the canvas (with a small off-screen margin).
+// Call this once per frame at the end of update().
+function pruneBullets(bullets, canvas) {
+  return bullets.filter(b =>
+    !b.dead
+    && b.y > -30
+    && b.y < canvas.height + 30
+    && b.x > -30
+    && b.x < canvas.width  + 30
+  );
+}
+// ── particles.js — explosion particle pool ──────────────────────────────────
+//
+//  spawnExplosion(particles, x, y, color, count)
+//  Pushes `count` Particle instances into the shared `particles` array.
+//  Particles are pruned automatically once their alpha reaches zero.
+
+
+class Particle {
+  constructor(x, y, color) {
+    this.x      = x;
+    this.y      = y;
+    // Random burst velocity
+    this.vx     = (Math.random() - 0.5) * 7;
+    this.vy     = (Math.random() - 0.5) * 7;
+    this.radius = Math.random() * 3 + 1;
+    this.alpha  = 1;
+    this.decay  = 0.025 + Math.random() * 0.02;  // variable fade speed
+    this.color  = color;
+  }
+
+  update() {
+    this.x     += this.vx;
+    this.y     += this.vy;
+    this.vx    *= 0.96;  // drag
+    this.vy    *= 0.96;
+    this.alpha -= this.decay;
+  }
+
+  draw(ctx) {
+    if (this.alpha <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, this.alpha);
+    ctx.shadowBlur  = 8;
+    ctx.shadowColor = this.color;
+    ctx.fillStyle   = this.color;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  get dead() { return this.alpha <= 0; }
+}
+
+// Spawn an explosion ring of particles at (x, y) in the given colour.
+function spawnExplosion(particles, x, y, color, count = 18) {
+  for (let i = 0; i < count; i++) {
+    particles.push(new Particle(x, y, color));
+  }
+  // A couple of white flash particles for impact feel
+  for (let i = 0; i < 3; i++) {
+    particles.push(new Particle(x, y, '#ffffff'));
+  }
+}
+// ── background.js — two-layer parallax scrolling city grid ──────────────────
+//
+//  bg.update()  — advance scroll offsets; call once per frame in update()
+//  bg.draw(ctx, canvas) — render both grid layers; call FIRST in draw()
+
+
+const bg = {
+  offset1: 0,  // far layer  (cyan,   large cells)
+  offset2: 0,  // near layer (purple, small cells)
+
+  update() {
+    this.offset1 = (this.offset1 + 0.4) % 80;
+    this.offset2 = (this.offset2 + 1.2) % 40;
+  },
+
+  draw(ctx, canvas) {
+    // Solid void background
+    ctx.fillStyle = '#06060f';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Far layer — large cyan grid
+    drawGrid(ctx, canvas, this.offset1, 80, 'rgba(0, 229, 255, 0.035)');
+    // Near layer — small purple grid, faster scroll
+    drawGrid(ctx, canvas, this.offset2, 40, 'rgba(168, 85, 247, 0.05)');
+  },
+};
+
+// Draw a scrolling grid of horizontal + vertical lines.
+//   offset — how many px the grid has scrolled downward (wraps at `step`)
+//   step   — cell size in pixels
+//   color  — CSS colour string (semi-transparent)
+function drawGrid(ctx, canvas, offset, step, color) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+
+  // Horizontal lines — scroll downward
+  for (let y = offset % step; y < canvas.height; y += step) {
+    ctx.moveTo(0, y);
+    ctx.lineTo(canvas.width, y);
+  }
+  // Vertical lines — static
+  for (let x = 0; x < canvas.width; x += step) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, canvas.height);
+  }
+
+  ctx.stroke();
+  ctx.restore();
+}
+// ── player.js — Player ship: movement, auto-fire, invincibility ─────────────
+//
+//  new Player(x, y)
+//  player.update(state, canvas)  — call each frame from main update()
+//  player.draw(ctx)              — call each frame from main draw()
+//  player.triggerInvincibility(ms) — call when hit
+
+
+class Player {
+  constructor(x, y) {
+    this.x           = x;
+    this.y           = y;
+    this.speed       = 4.5;
+    this.radius      = 8;    // collision hitbox radius (tight)
+    this.fireRate    = 180;  // ms between auto-fire shots
+    this.lastShot    = 0;
+    this.invincible  = false;
+    this.invTimer    = 0;    // ms remaining of invincibility
+    this.blinkTimer  = 0;    // drives blink effect during invincibility
+    this.keys        = bindKeys();
+  }
+
+  update(state, canvas) {
+    const { keys, speed } = this;
+
+    // ── Movement ─────────────────────────────────────────────────────────────
+    if (keys['ArrowLeft']  || keys['a'] || keys['A']) this.x -= speed;
+    if (keys['ArrowRight'] || keys['d'] || keys['D']) this.x += speed;
+    if (keys['ArrowUp']    || keys['w'] || keys['W']) this.y -= speed;
+    if (keys['ArrowDown']  || keys['s'] || keys['S']) this.y += speed;
+
+    // Clamp within canvas bounds
+    this.x = Math.max(20, Math.min(canvas.width  - 20, this.x));
+    this.y = Math.max(20, Math.min(canvas.height - 20, this.y));
+
+    // ── Auto-fire ────────────────────────────────────────────────────────────
+    const now = performance.now();
+    if (now - this.lastShot > this.fireRate) {
+      // Single cyan bullet straight up
+      state.bullets.push(new Bullet(this.x, this.y - 20, 0, -11, '#00e5ff', 4));
+      this.lastShot = now;
+    }
+
+    // ── Invincibility timer ───────────────────────────────────────────────────
+    if (this.invincible) {
+      this.invTimer  -= 16;   // approx 16ms per frame at 60fps
+      this.blinkTimer = (this.blinkTimer + 1) % 8;
+      if (this.invTimer <= 0) this.invincible = false;
+    }
+  }
+
+  triggerInvincibility(ms = 2000) {
+    this.invincible = true;
+    this.invTimer   = ms;
+    this.blinkTimer = 0;
+  }
+
+  draw(ctx) {
+    // Skip every other 4-frame block while invincible (blink)
+    if (this.invincible && this.blinkTimer < 4) return;
+
+    ctx.save();
+
+    // Engine exhausts — dim blue-white rectangles behind the ship
+    ctx.shadowBlur  = 10;
+    ctx.shadowColor = '#0088ff';
+    ctx.fillStyle   = 'rgba(0, 140, 255, 0.7)';
+    ctx.fillRect(this.x - 9, this.y + 12, 4, 9);
+    ctx.fillRect(this.x + 5, this.y + 12, 4, 9);
+
+    // Main ship body — glowing cyan triangle pointing up
+    ctx.shadowBlur  = 18;
+    ctx.shadowColor = '#00e5ff';
+    ctx.fillStyle   = '#00e5ff';
+    ctx.beginPath();
+    ctx.moveTo(this.x,       this.y - 18);   // nose
+    ctx.lineTo(this.x - 13,  this.y + 12);   // port wing
+    ctx.lineTo(this.x,       this.y + 7);    // tail indent
+    ctx.lineTo(this.x + 13,  this.y + 12);   // starboard wing
+    ctx.closePath();
+    ctx.fill();
+
+    // Cockpit — bright white-blue dot
+    ctx.shadowBlur  = 6;
+    ctx.shadowColor = '#ffffff';
+    ctx.fillStyle   = 'rgba(180, 240, 255, 0.9)';
+    ctx.beginPath();
+    ctx.arc(this.x, this.y - 4, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+}
+
+// Returns a live key-state object updated by global keydown/keyup events.
+// Stored on the Player so each Player instance has its own binding map.
+function bindKeys() {
+  const keys = {};
+  window.addEventListener('keydown', e => {
+    keys[e.key] = true;
+    // Prevent arrow keys from scrolling the page
+    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) {
+      e.preventDefault();
+    }
+  });
+  window.addEventListener('keyup', e => { keys[e.key] = false; });
+  return keys;
+}
+// ── enemy.js — base Enemy class + three archetypes ──────────────────────────
+//
+//  Base class handles: position, hp, fire-rate timer, generic draw.
+//  Subclasses override only firePattern(state) to define bullet behaviour.
+//
+//  Archetypes:
+//    Drone    — single aimed shot            (#ff2d78 pink)
+//    Guardian — 3-way spread shot            (#a855f7 purple)
+//    Phantom  — 12-bullet circular burst     (#ffd700 gold)
+
+
+// ── Shared helper ─────────────────────────────────────────────────────────────
+
+// Angle in radians from object a to object b (centre-to-centre)
+function angleTo(a, b) {
+  return Math.atan2(b.y - a.y, b.x - a.x);
+}
+
+// Draw a regular polygon (used by Guardian + Phantom)
+function polygon(ctx, x, y, r, sides, rotation = 0) {
+  ctx.beginPath();
+  for (let i = 0; i <= sides; i++) {
+    const angle = (i / sides) * Math.PI * 2 + rotation;
+    const px = x + Math.cos(angle) * r;
+    const py = y + Math.sin(angle) * r;
+    i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+}
+
+// ── Base class ────────────────────────────────────────────────────────────────
+
+class Enemy {
+  constructor(x, y, config = {}) {
+    this.x        = x;
+    this.y        = y;
+    this.radius   = config.radius   !== undefined ? config.radius   : 18;
+    this.hp       = config.hp       !== undefined ? config.hp       : 3;
+    this.maxHp    = this.hp;
+    this.color    = config.color    !== undefined ? config.color    : '#ff2d78';
+    this.fireRate = config.fireRate !== undefined ? config.fireRate : 1500;  // ms between shots
+    // Use performance.now() so the first shot fires after one full fireRate
+    // delay, not instantly on the first frame (timestamp is always >> 0).
+    this.lastFire = performance.now();
+    this.rotation = 0;  // used by subclass draw routines
+  }
+
+  // Called once per frame. Advances rotation and fires when cooldown expires.
+  update(state, timestamp) {
+    this.rotation += 0.012;
+    if (timestamp - this.lastFire >= this.fireRate) {
+      this.firePattern(state);
+      this.lastFire = timestamp;
+    }
+  }
+
+  // Override in subclass to define bullet emission.
+  firePattern(/*state*/) {}
+
+  // Default draw: a stroked circle. Subclasses override for richer visuals.
+  draw(ctx) {
+    ctx.save();
+    ctx.shadowBlur  = 14;
+    ctx.shadowColor = this.color;
+    ctx.strokeStyle = this.color;
+    ctx.lineWidth   = 2;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+// ── Type A — Drone ────────────────────────────────────────────────────────────
+// Fires a single bullet aimed directly at the player.
+
+class Drone extends Enemy {
+  constructor(x, y) {
+    super(x, y, { hp: 2, radius: 16, color: '#ff2d78', fireRate: 1300 });
+  }
+
+  firePattern(state) {
+    const angle = angleTo(this, state.player);
+    state.eBullets.push(new Bullet(
+      this.x, this.y,
+      Math.cos(angle) * 4,
+      Math.sin(angle) * 4,
+      '#ff2d78', 4
+    ));
+  }
+
+  draw(ctx) {
+    ctx.save();
+
+    // Outer diamond
+    ctx.shadowBlur  = 14;
+    ctx.shadowColor = '#ff2d78';
+    ctx.strokeStyle = '#ff2d78';
+    ctx.lineWidth   = 2;
+    ctx.beginPath();
+    ctx.moveTo(this.x,              this.y - this.radius);
+    ctx.lineTo(this.x + this.radius, this.y);
+    ctx.lineTo(this.x,              this.y + this.radius);
+    ctx.lineTo(this.x - this.radius, this.y);
+    ctx.closePath();
+    ctx.stroke();
+
+    // Inner cross
+    ctx.shadowBlur = 5;
+    ctx.lineWidth  = 1;
+    ctx.beginPath();
+    ctx.moveTo(this.x - 7, this.y); ctx.lineTo(this.x + 7, this.y);
+    ctx.moveTo(this.x, this.y - 7); ctx.lineTo(this.x, this.y + 7);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+}
+
+// ── Type B — Guardian ────────────────────────────────────────────────────────
+// Fires a 3-way spread shot aimed at the player.
+
+class Guardian extends Enemy {
+  constructor(x, y) {
+    super(x, y, { hp: 4, radius: 20, color: '#a855f7', fireRate: 1800 });
+  }
+
+  firePattern(state) {
+    const base   = angleTo(this, state.player);
+    const spread = 0.30;  // radians offset per side
+    [-spread, 0, spread].forEach(offset => {
+      const a = base + offset;
+      state.eBullets.push(new Bullet(
+        this.x, this.y,
+        Math.cos(a) * 3.5,
+        Math.sin(a) * 3.5,
+        '#a855f7', 4
+      ));
+    });
+  }
+
+  draw(ctx) {
+    ctx.save();
+    ctx.shadowBlur  = 14;
+    ctx.shadowColor = '#a855f7';
+    ctx.strokeStyle = '#a855f7';
+
+    // Outer hexagon (slowly rotates)
+    ctx.lineWidth = 2.5;
+    polygon(ctx, this.x, this.y, this.radius, 6, this.rotation);
+    ctx.stroke();
+
+    // Inner ring
+    ctx.lineWidth = 1;
+    polygon(ctx, this.x, this.y, this.radius * 0.55, 6, this.rotation + Math.PI / 6);
+    ctx.stroke();
+
+    // Centre dot
+    ctx.shadowBlur = 6;
+    ctx.fillStyle  = '#a855f7';
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+}
+
+// ── Type C — Phantom ──────────────────────────────────────────────────────────
+// Fires a 12-bullet omnidirectional burst.
+
+class Phantom extends Enemy {
+  constructor(x, y) {
+    super(x, y, { hp: 6, radius: 22, color: '#ffd700', fireRate: 2000 });
+  }
+
+  firePattern(state) {
+    const count = 12;
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2;
+      state.eBullets.push(new Bullet(
+        this.x, this.y,
+        Math.cos(a) * 2.8,
+        Math.sin(a) * 2.8,
+        '#ffd700', 5
+      ));
+    }
+  }
+
+  draw(ctx) {
+    ctx.save();
+
+    // Outer ring — partially transparent fill
+    ctx.shadowBlur  = 16;
+    ctx.shadowColor = '#ffd700';
+    ctx.strokeStyle = '#ffd700';
+    ctx.lineWidth   = 2;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle   = 'rgba(255, 215, 0, 0.08)';
+    ctx.fill();
+
+    // Inner ring
+    ctx.lineWidth = 1.5;
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius * 0.55, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Centre dot
+    ctx.shadowBlur = 10;
+    ctx.fillStyle  = '#ffd700';
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+}
+// ── boss.js — two-phase Boss encounter ──────────────────────────────────────
+//
+//  Extends Enemy. Phase logic is entirely self-contained.
+//
+//  Phase 1 (100 % → 50 % HP)  — 5-way spread shot
+//  Phase 2 (50 % → 0 % HP)    — 3-arm spiral + 3-way spread simultaneously
+//
+//  boss.drawHealthBar(ctx, canvas) — call at the end of draw() when isBoss
+
+
+class Boss extends Enemy {
+  constructor(x, y) {
+    super(x, y, {
+      hp:       60,
+      radius:   46,
+      color:    '#a855f7',
+      fireRate: 800,
+    });
+    this.maxHp       = 60;
+    this.phase       = 1;
+    this.spiralAngle = 0;
+    // Slow horizontal drift to make the fight dynamic
+    this.vx          = 0.6;
+    // Override lastFire so boss fires after a full initial delay, not instantly
+    this.lastFire    = performance.now();
+  }
+
+  update(state, timestamp) {
+    // ── Phase transition ──────────────────────────────────────────────────────
+    if (this.hp <= this.maxHp / 2 && this.phase === 1) {
+      this.phase    = 2;
+      this.fireRate = 500;   // faster firing in phase 2
+      this.color    = '#ff2d78';
+      // Spawn a shockwave burst on transition
+      spawnExplosion(state.particles, this.x, this.y, '#ff2d78', 28);
+    }
+
+    // ── Horizontal patrol ─────────────────────────────────────────────────────
+    this.x += this.vx;
+    const margin = this.radius + 40;
+    if (this.x > state.canvas.width - margin || this.x < margin) {
+      this.vx *= -1;
+    }
+
+    // ── Rotation ──────────────────────────────────────────────────────────────
+    this.rotation += 0.008;
+
+    // ── Fire ──────────────────────────────────────────────────────────────────
+    if (timestamp - this.lastFire >= this.fireRate) {
+      this.firePattern(state);
+      this.lastFire = timestamp;
+    }
+  }
+
+  firePattern(state) {
+    if (this.phase === 1) {
+      this._fireSpread(state, 5);
+    } else {
+      this._fireSpread(state, 3);
+      this._fireSpiral(state);
+    }
+  }
+
+  // Spread shot: `count` bullets fanned around the aim vector to the player
+  _fireSpread(state, count) {
+    const base   = angleTo(this, state.player);
+    const spread = 0.22;
+    for (let i = 0; i < count; i++) {
+      const a = base + (i - Math.floor(count / 2)) * spread;
+      state.eBullets.push(new Bullet(
+        this.x, this.y,
+        Math.cos(a) * 3.8,
+        Math.sin(a) * 3.8,
+        this.phase === 1 ? '#a855f7' : '#ff2d78',
+        5
+      ));
+    }
+  }
+
+  // Spiral: 3 evenly spaced arms that rotate each fire
+  _fireSpiral(state) {
+    const arms = 3;
+    for (let i = 0; i < arms; i++) {
+      const a = this.spiralAngle + (i / arms) * Math.PI * 2;
+      state.eBullets.push(new Bullet(
+        this.x, this.y,
+        Math.cos(a) * 3.2,
+        Math.sin(a) * 3.2,
+        '#ff2d78', 5
+      ));
+    }
+    this.spiralAngle += 0.20;  // advance the arm rotation
+  }
+
+  draw(ctx) {
+    ctx.save();
+    const color = this.color;
+
+    // Outermost ring
+    ctx.shadowBlur  = 28;
+    ctx.shadowColor = color;
+    ctx.strokeStyle = color;
+    ctx.lineWidth   = 3;
+    polygon(ctx, this.x, this.y, this.radius, 8, this.rotation);
+    ctx.stroke();
+
+    // Middle ring
+    ctx.shadowBlur = 12;
+    ctx.lineWidth  = 2;
+    polygon(ctx, this.x, this.y, this.radius * 0.68, 8, this.rotation + Math.PI / 8);
+    ctx.stroke();
+
+    // Inner ring
+    ctx.shadowBlur = 8;
+    ctx.lineWidth  = 1.5;
+    polygon(ctx, this.x, this.y, this.radius * 0.38, 8, this.rotation);
+    ctx.stroke();
+
+    // Core glow
+    ctx.shadowBlur = 20;
+    ctx.fillStyle  = color + "22";
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // Renders the boss health bar centred at the bottom of the screen.
+  drawHealthBar(ctx, canvas) {
+    const W   = Math.min(340, canvas.width * 0.35);
+    const H   = 8;
+    const x   = canvas.width / 2 - W / 2;
+    const y   = canvas.height - 34;
+    const pct = Math.max(0, this.hp / this.maxHp);
+    const col = this.phase === 1 ? '#a855f7' : '#ff2d78';
+
+    ctx.save();
+
+    // Track (empty bar background)
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.07)';
+    ctx.fillRect(x, y, W, H);
+
+    // Fill
+    ctx.shadowBlur  = 12;
+    ctx.shadowColor = col;
+    ctx.fillStyle   = col;
+    ctx.fillRect(x, y, W * pct, H);
+
+    // Phase 2 shows a midpoint marker
+    if (this.phase === 1) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.15)';
+      ctx.lineWidth   = 1;
+      ctx.beginPath();
+      ctx.moveTo(x + W * 0.5, y - 1);
+      ctx.lineTo(x + W * 0.5, y + H + 1);
+      ctx.stroke();
+    }
+
+    // Label
+    ctx.shadowBlur   = 0;
+    ctx.font         = 'bold 11px "Courier New", monospace';
+    ctx.textAlign    = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillStyle    = col;
+    ctx.fillText("BOSS  —  PHASE " + this.phase, canvas.width / 2, y - 5);
+
+    ctx.restore();
+  }
+}
+// ── waveSpawner.js — wave sequencer ─────────────────────────────────────────
+//
+//  tickWaveSpawner(state, canvas)
+//  Call at the TOP of main update() before any other logic.
+//  Watches state.enemies.length; spawns the next wave when it hits zero.
+//
+//  Wave pattern:
+//    Wave 1  — Drones only
+//    Wave 2  — Drones + Guardians
+//    Wave 3  — All three types
+//    Wave 4  — BOSS
+//    Wave 5+ — cycles back through 1–3 before next boss at wave 8, etc.
+
+
+// ── Wave templates ────────────────────────────────────────────────────────────
+// Each entry is a factory function that returns a fresh array of enemies.
+
+const WAVE_TEMPLATES = [
+  // Wave 1 — Drone row only
+  (canvas) => rowOf(Drone, 5, canvas, 90),
+
+  // Wave 2 — Mixed: Drones in front, Guardians behind
+  (canvas) => [
+    ...rowOf(Drone,    4, canvas, 80),
+    ...rowOf(Guardian, 2, canvas, 160),
+  ],
+
+  // Wave 3 — All three types
+  (canvas) => [
+    ...rowOf(Drone,    3, canvas, 80),
+    ...rowOf(Guardian, 2, canvas, 155),
+    new Phantom(canvas.width / 2, 230),
+  ],
+];
+
+// ── Helper: spawn a horizontal row of enemies ─────────────────────────────────
+// Distributes `count` enemies evenly across the canvas width at height `y`.
+function rowOf(EnemyClass, count, canvas, y = 90) {
+  return Array.from({ length: count }, (_, i) => {
+    const x = (i + 1) * (canvas.width / (count + 1));
+    return new EnemyClass(x, y);
+  });
+}
+
+// ── Spawner tick ──────────────────────────────────────────────────────────────
+// Must be called every frame. Spawns the next wave only when enemy list is empty.
+function tickWaveSpawner(state, canvas) {
+  if (state.enemies.length > 0) return;
+
+  // Every 4th wave: boss encounter
+  if (state.wave % 4 === 0) {
+    state.enemies = [new Boss(canvas.width / 2, 110)];
+    state.isBoss  = true;
+  } else {
+    // Regular wave — index cycles through the three templates
+    const idx     = (state.wave - 1) % WAVE_TEMPLATES.length;
+    state.enemies = WAVE_TEMPLATES[idx](canvas);
+    state.isBoss  = false;
+  }
+
+  state.wave += 1;
+}
+// ── hud.js — head-up display ─────────────────────────────────────────────────
+//
+//  drawHUD(ctx, state, canvas)
+//  Always call LAST in the draw loop so the HUD renders on top of everything.
+
+
+function drawHUD(ctx, state, canvas) {
+  ctx.save();
+  ctx.textBaseline = 'top';
+
+  // ── Score (top-left) ────────────────────────────────────────────────────────
+  ctx.font      = '11px "Courier New", monospace';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+  ctx.fillText('SCORE', 18, 18);
+
+  ctx.font        = 'bold 21px "Courier New", monospace';
+  ctx.fillStyle   = '#ffffff';
+  ctx.shadowColor = '#00e5ff';
+  ctx.shadowBlur  = 10;
+  ctx.fillText(String(state.score).padStart(6, '0'), 18, 34);
+
+  // ── Wave counter (top-centre) ───────────────────────────────────────────────
+  ctx.font        = '11px "Courier New", monospace';
+  ctx.textAlign   = 'center';
+  ctx.fillStyle   = 'rgba(255, 255, 255, 0.4)';
+  ctx.shadowBlur  = 0;
+  ctx.fillText('WAVE', canvas.width / 2, 18);
+
+  ctx.font        = 'bold 21px "Courier New", monospace';
+  ctx.fillStyle   = '#ffffff';
+  ctx.shadowColor = '#a855f7';
+  ctx.shadowBlur  = 10;
+  ctx.fillText(String(state.wave - 1).padStart(2, '0'), canvas.width / 2, 34);
+
+  // ── Hi-score (top-right) ────────────────────────────────────────────────────
+  ctx.font        = '11px "Courier New", monospace';
+  ctx.textAlign   = 'right';
+  ctx.fillStyle   = 'rgba(255, 255, 255, 0.4)';
+  ctx.shadowBlur  = 0;
+  ctx.fillText('HI-SCORE', canvas.width - 18, 18);
+
+  ctx.font        = 'bold 21px "Courier New", monospace';
+  ctx.fillStyle   = '#ffffff';
+  ctx.shadowColor = '#ffd700';
+  ctx.shadowBlur  = 10;
+  ctx.fillText(String(state.hiScore).padStart(6, '0'), canvas.width - 18, 34);
+
+  // ── Lives (bottom-left — diamond icons) ────────────────────────────────────
+  ctx.shadowColor = '#00e5ff';
+  ctx.shadowBlur  = 12;
+  for (let i = 0; i < 3; i++) {
+    ctx.fillStyle = i < state.lives ? '#00e5ff' : 'rgba(0, 229, 255, 0.12)';
+    drawDiamond(ctx, 20 + i * 28, canvas.height - 20, 8);
+  }
+
+  // ── Boss health bar (bottom-centre, only during boss wave) ─────────────────
+  if (state.isBoss && state.enemies.length > 0) {
+    state.enemies[0].drawHealthBar(ctx, canvas);
+  }
+
+  ctx.restore();
+}
+
+// Filled diamond (rotated square) for life icons
+function drawDiamond(ctx, x, y, r) {
+  ctx.beginPath();
+  ctx.moveTo(x,     y - r);
+  ctx.lineTo(x + r, y);
+  ctx.lineTo(x,     y + r);
+  ctx.lineTo(x - r, y);
+  ctx.closePath();
+  ctx.fill();
+}
+// ── main.js — bootstrap and game loop ───────────────────────────────────────
+//
+//  Dependency load order (enforced by index.html script tags):
+//    bullet.js → particles.js → background.js → player.js → enemy.js
+//    → boss.js → waveSpawner.js → hud.js → main.js
+
+// ── Canvas setup ──────────────────────────────────────────────────────────────
+
+var canvas = document.getElementById('gameCanvas');
+var ctx    = canvas.getContext('2d');
+
+function resizeCanvas() {
+  canvas.width  = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+
+resizeCanvas();
+window.addEventListener('resize', resizeCanvas);
+
+// ── Game state ────────────────────────────────────────────────────────────────
+
+var state = buildInitialState();
+
+function buildInitialState() {
+  return {
+    player:    null,
+    bullets:   [],
+    enemies:   [],
+    eBullets:  [],
+    particles: [],
+    score:     0,
+    hiScore:   parseInt(localStorage.getItem('neonStrikerHi') || '0', 10),
+    lives:     3,
+    wave:      1,
+    isBoss:    false,
+    canvas:    canvas,
+    running:   false,
+  };
+}
+
+// ── Overlay ───────────────────────────────────────────────────────────────────
+
+var overlay    = document.getElementById('overlay');
+var overlayH1  = overlay.querySelector('h1');
+var overlaySub = overlay.querySelector('.sub');
+var overlayBtn = overlay.querySelector('button');
+var scoreDisp  = overlay.querySelector('.score-display');
+
+function showOverlay(title, sub, showScore) {
+  overlayH1.textContent  = title;
+  overlaySub.textContent = sub;
+  if (showScore) {
+    scoreDisp.style.display = 'block';
+    scoreDisp.textContent   = 'FINAL SCORE  ' + String(state.score).padStart(6, '0');
+  } else {
+    scoreDisp.style.display = 'none';
+  }
+  overlay.classList.remove('hidden');
+}
+
+function hideOverlay() {
+  overlay.classList.add('hidden');
+}
+
+overlayBtn.addEventListener('click', function () {
+  startGame();
+});
+
+// Show title on load
+showOverlay('NEON STRIKER', 'Arrows / WASD to move  •  Auto-fire on', false);
+
+// ── Init / restart ────────────────────────────────────────────────────────────
+
+function startGame() {
+  var prevHi    = state.hiScore;
+  state         = buildInitialState();
+  state.hiScore = prevHi;
+  state.player  = new Player(canvas.width / 2, canvas.height - 90);
+  state.running = true;
+
+  var hint = document.getElementById('controls-hint');
+  if (hint) hint.style.display = 'none';
+
+  hideOverlay();
+  requestAnimationFrame(loop);
+}
+
+// ── Main loop ─────────────────────────────────────────────────────────────────
+
+function loop(timestamp) {
+  if (!state.running) return;
+
+  try {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    update(timestamp);
+    draw();
+  } catch (err) {
+    console.error('[Neon Striker crash]', err);
+    state.running = false;
+    showOverlay('ERROR', err.message || 'Check the console (F12)', false);
+    return;
+  }
+
+  requestAnimationFrame(loop);
+}
+
+// ── Update ────────────────────────────────────────────────────────────────────
+
+function update(timestamp) {
+  tickWaveSpawner(state, canvas);
+
+  bg.update();
+
+  state.player.update(state, canvas);
+
+  for (var i = 0; i < state.bullets.length;   i++) state.bullets[i].update();
+  for (var i = 0; i < state.eBullets.length;  i++) state.eBullets[i].update();
+  for (var i = 0; i < state.enemies.length;   i++) state.enemies[i].update(state, timestamp);
+  for (var i = 0; i < state.particles.length; i++) state.particles[i].update();
+
+  checkCollisions();
+
+  state.bullets   = pruneBullets(state.bullets,  canvas);
+  state.eBullets  = pruneBullets(state.eBullets, canvas);
+  state.enemies   = state.enemies.filter(function(e)   { return e.hp > 0; });
+  state.particles = state.particles.filter(function(p) { return !p.dead;  });
+
+  if (state.score > state.hiScore) {
+    state.hiScore = state.score;
+    localStorage.setItem('neonStrikerHi', state.hiScore);
+  }
+
+  if (state.lives <= 0) {
+    state.running = false;
+    showOverlay('GAME OVER', 'Press START to try again', true);
+  }
+}
+
+// ── Collision detection ───────────────────────────────────────────────────────
+
+function circlesOverlap(a, b) {
+  var dx = a.x - b.x;
+  var dy = a.y - b.y;
+  var dist2 = dx * dx + dy * dy;
+  var radSum = a.radius + b.radius;
+  return dist2 < radSum * radSum;
+}
+
+function checkCollisions() {
+  // Player bullets vs enemies
+  for (var bi = 0; bi < state.bullets.length; bi++) {
+    var b = state.bullets[bi];
+    if (b.dead) continue;
+    for (var ei = 0; ei < state.enemies.length; ei++) {
+      var e = state.enemies[ei];
+      if (e.hp <= 0) continue;
+      if (!circlesOverlap(b, e)) continue;
+
+      b.dead      = true;
+      e.hp       -= 1;
+      state.score += 10;
+      spawnExplosion(state.particles, b.x, b.y, e.color, 6);
+
+      if (e.hp <= 0) {
+        var isBossEnemy = (e instanceof Boss);
+        spawnExplosion(state.particles, e.x, e.y, e.color, isBossEnemy ? 60 : 18);
+        state.score += isBossEnemy ? 500 : 50;
+        if (state.isBoss) state.isBoss = false;
+      }
+      break; // one bullet hits one enemy
+    }
+  }
+
+  // Enemy bullets vs player
+  if (state.player.invincible) return;
+  for (var bi = 0; bi < state.eBullets.length; bi++) {
+    var b = state.eBullets[bi];
+    if (b.dead) continue;
+    if (!circlesOverlap(b, state.player)) continue;
+
+    b.dead = true;
+    state.lives -= 1;
+    spawnExplosion(state.particles, state.player.x, state.player.y, '#00e5ff', 12);
+    state.player.triggerInvincibility(2200);
+  }
+}
+
+// ── Draw ──────────────────────────────────────────────────────────────────────
+
+function draw() {
+  bg.draw(ctx, canvas);
+
+  for (var i = 0; i < state.particles.length; i++) state.particles[i].draw(ctx);
+  for (var i = 0; i < state.eBullets.length;  i++) state.eBullets[i].draw(ctx);
+  for (var i = 0; i < state.enemies.length;   i++) state.enemies[i].draw(ctx);
+  for (var i = 0; i < state.bullets.length;   i++) state.bullets[i].draw(ctx);
+
+  state.player.draw(ctx);
+
+  drawHUD(ctx, state, canvas);
+}
+  </script>
+
+</body>
+</html>
